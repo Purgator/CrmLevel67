@@ -4,7 +4,7 @@
 //   needs: 'form'  -> a record form must be open
 //          'saved' -> the open record must already exist (has an id)
 //   input: fields the popup asks for before running ('entity' | 'guid' | 'ids' | 'text')
-//   modes: optional switch between sets of those fields (see open-by-id)
+//   modes: optional switch between sets of those fields (see open-by-id); modesLabel names the switch
 //   view:  a dedicated popup screen instead of a direct run ('impersonate')
 
 export const CATEGORIES = [
@@ -123,6 +123,21 @@ export const COMMANDS = [
     desc: 'Security roles and teams of the current user', keywords: 'security permissions whoami' },
   { id: 'record-count', cat: 'tools', icon: 'hash', title: 'Count records',
     desc: 'Total number of rows in a table', keywords: 'total rows how many', input: [ENTITY] },
+  { id: 'edit-range', cat: 'tools', icon: 'replace-all', title: 'Edit a range of records',
+    desc: 'Set one column on a list of IDs or on a filter', keywords: 'bulk mass update change set column batch many patch',
+    input: [ENTITY,
+      { name: 'ids', type: 'ids', label: 'Record IDs', placeholder: 'One GUID per line, or separated by commas' },
+      { name: 'filter', type: 'text', label: 'Filter', placeholder: 'statecode eq 0 and revenue gt 1000', hint: 'An OData $filter, as in the Web API playground.' },
+      { name: 'column', type: 'column', label: 'Column', placeholder: 'Logical name, like statuscode' },
+      { name: 'value', type: 'text', label: 'New value', optional: true, placeholder: 'Leave empty to clear the column',
+        hint: 'Choices take their number, lookups "table:guid", dates 2026-09-14 or 2026-09-14T09:30:00Z (a time without Z is read in your browser\'s time zone).' }],
+    modesLabel: 'Select records',
+    modes: [
+      { id: 'ids', label: 'List of IDs', fields: ['entity', 'ids', 'column', 'value'], submit: 'Review the change' },
+      { id: 'filter', label: 'Filter', fields: ['entity', 'filter', 'column', 'value'], submit: 'Review the change' },
+    ] },
+  { id: 'date-info', cat: 'tools', icon: 'calendar-clock', title: 'Date and time handling',
+    desc: 'Time zones, UTC storage and how dates are shown', keywords: 'timezone utc local datetime behavior offset dst date only technical' },
   { id: 'api-playground', cat: 'tools', icon: 'terminal', title: 'Web API playground',
     desc: 'Run Web API queries and read the JSON in the page', keywords: 'odata query fetch rest json' },
   { id: 'web-api-root', cat: 'tools', icon: 'globe', title: 'Web API root',

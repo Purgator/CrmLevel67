@@ -279,6 +279,7 @@ async function execute(cmd, args, invert) {
     const res = await call('run', cmd.id, args || {}, { theme: state.theme, openIn: state.openIn });
     if (!res) throw new Error('The page did not answer. Reload it and try again.');
     if (!res.ok) throw new Error(res.error);
+    if (res.confirm) return showConfirm(cmd, args, res.confirm); // a write: nothing happened yet
     // A page that reloads takes the palette's view of it along: always close then.
     const keep = state.keepOpen !== !!invert && !res.navigate;
     if (res.copy) await copyText(res.copy);
@@ -315,6 +316,21 @@ function paneHead(cmd) {
   return h('div', { class: 'pane-head' },
     h('button', { class: 'ghost', type: 'button', title: 'Back (Esc)', 'aria-label': 'Back', onclick: showList }, icon('arrow-left', 18)),
     h('h2', null, cmd.title));
+}
+
+// Last look before a command writes data: `args` come back with `confirmed` set.
+function showConfirm(cmd, args, { message, warning, button }) {
+  const run = h('button', { class: 'primary', type: 'button', onclick: async () => {
+    run.disabled = true;
+    const ok = await execute(cmd, { ...args, confirmed: true });
+    if (!ok && run.isConnected) run.disabled = false; // a failure keeps this screen; success moved on
+  } }, button);
+  $('view').replaceChildren(h('div', { class: 'pane' }, paneHead(cmd),
+    h('p', null, h('b', null, message)),
+    warning && h('p', { class: 'warn' }, warning),
+    h('div', { class: 'actions' }, run, h('button', { class: 'secondary', type: 'button', onclick: () => showInput(cmd, args) }, 'Back'))));
+  run.focus();
+  return true;
 }
 
 async function loadEntities() {
@@ -365,10 +381,11 @@ function entityField(field, input, wrap) {
   loadEntities(); // warm the cache while the user types
 }
 
-function showInput(cmd) {
+// `prefill`: the arguments of an earlier try, when coming back from the confirmation screen.
+function showInput(cmd, prefill) {
   const inputs = {};
   const wraps = {};
-  let mode = cmd.modes ? cmd.modes[0] : null;
+  let mode = cmd.modes ? (cmd.modes.find((m) => prefill && m.id === prefill.mode) || cmd.modes[0]) : null;
   const fields = cmd.input.map((f) => {
     const input = f.type === 'ids'
       ? h('textarea', { id: `f-${f.name}`, rows: 5, placeholder: f.placeholder, autocomplete: 'off', spellcheck: 'false' })
@@ -380,6 +397,8 @@ function showInput(cmd) {
       if (state.ctx && state.ctx.entity) input.value = state.ctx.entity;
       entityField(f, input, wrap);
     }
+    if (f.hint) wrap.append(h('div', { class: 'hint' }, f.hint));
+    if (prefill && prefill[f.name] != null) input.value = prefill[f.name];
     if (f.type === 'guid') {
       wrap.append(h('div', { class: 'hint' }, 'Tip: paste a full record URL and both fields fill in.'));
       input.addEventListener('input', () => {
@@ -403,7 +422,7 @@ function showInput(cmd) {
     const first = active().find((f) => !inputs[f.name].value) || active()[0];
     inputs[first.name].focus();
   };
-  const switcher = mode && segmented('Open by', cmd.modes.map((m) => [m.id, m.label]), mode.id, (id) => { mode = cmd.modes.find((m) => m.id === id); applyMode(); });
+  const switcher = mode && segmented(cmd.modesLabel || 'Open by', cmd.modes.map((m) => [m.id, m.label]), mode.id, (id) => { mode = cmd.modes.find((m) => m.id === id); applyMode(); });
   const form = h('form', { class: 'pane', novalidate: true }, paneHead(cmd), h('p', null, cmd.desc), switcher && h('div', { class: 'modes' }, switcher), fields, submit);
   form.addEventListener('submit', async (e) => {
     e.preventDefault();
@@ -411,10 +430,11 @@ function showInput(cmd) {
     let bad = null;
     for (const f of active()) {
       const value = inputs[f.name].value.trim();
-      const error = !value ? 'Required.'
+      const error = !value ? (f.optional ? '' : 'Required.')
         : f.type === 'guid' && !GUID.test(value) ? 'That does not look like a GUID.'
         : f.type === 'ids' && value.split(/[\s,;]+/).filter((t) => !GUID.test(t)).length ? 'Every entry must be a GUID.'
-        : f.type === 'entity' && !/^[a-z][a-z0-9_]*$/i.test(value) ? 'Use the logical name, like "account".' : '';
+        : f.type === 'entity' && !/^[a-z][a-z0-9_]*$/i.test(value) ? 'Use the logical name, like "account".'
+        : f.type === 'column' && !/^[a-z][a-z0-9_]*$/i.test(value) ? 'Use the logical name, like "statuscode".' : '';
       wraps[f.name].classList.toggle('bad', !!error);
       wraps[f.name].querySelector('.error')?.remove();
       if (error) {

@@ -41,7 +41,7 @@
       executeScript: async ({ func, args }) => {
         if (!func) return [{}]; // files are already loaded by the mock page
         const fn = page.eval(`(${func.toString()})`);
-        return [{ result: await fn(...args) }];
+        return [{ result: await fn(...(args || [])) }];
       },
     },
     permissions: { request: async () => true },

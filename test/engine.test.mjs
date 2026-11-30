@@ -355,6 +355,104 @@ test('record count', async () => {
   assert.match((await page.run('record-count', { entity: 'ghost' })).error, /No count available/);
 });
 
+const OTHER = 'a1b2c3d4-0000-4000-8000-000000000068';
+const patches = (page) => plain(page.mock.log.filter((l) => l.startsWith('PATCH ')).map((l) => l.slice(6)));
+
+test('edit range asks for confirmation before it writes anything', async () => {
+  const page = createPage();
+  const res = await ok(page, 'edit-range', { entity: 'account', mode: 'ids', ids: `${ID}, ${OTHER}`, column: 'telephone1', value: '0102030405' });
+  assert.match(res.confirm.message, /^Set Main Phone \(telephone1\) to 0102030405 on 2 account records\?/);
+  assert.equal(res.confirm.button, 'Update 2 records');
+  assert.deepEqual(patches(page), []);
+});
+
+test('edit range patches every record and reports the result', async () => {
+  const page = createPage();
+  const args = { entity: 'account', mode: 'ids', ids: `${ID}, ${OTHER}`, column: 'revenue', value: '1,5', confirmed: true };
+  assert.match((await ok(page, 'edit-range', args)).toast, /Annual Revenue updated on 2 account records/);
+  assert.deepEqual(patches(page), [`accounts(${ID}) {"revenue":1.5}`, `accounts(${OTHER}) {"revenue":1.5}`]);
+});
+
+test('edit range reports the records that failed', async () => {
+  const page = createPage();
+  const ghost = 'a1b2c3d4-0000-4000-8000-0000000000ff';
+  const res = await ok(page, 'edit-range', { entity: 'account', ids: `${ID}, ${ghost}`, column: 'name', value: 'Renamed', confirmed: true });
+  assert.equal(res.kind, 'warn');
+  assert.match(res.toast, /1 of 2 records updated, 1 failed/);
+  const failed = page.panels.at(-1).sections[0].rows;
+  assert.deepEqual([failed.length, failed[0][0].text], [1, ghost]);
+  assert.match(failed[0][1], /Does Not Exist/);
+});
+
+test('edit range can select records with a filter, and clear a column', async () => {
+  const page = createPage();
+  const res = await ok(page, 'edit-range', { entity: 'account', mode: 'filter', filter: 'statecode eq 0', column: 'description', value: '' });
+  assert.match(res.confirm.message, /^Clear Description \(description\) on 2 account records\?/);
+  await ok(page, 'edit-range', { entity: 'account', mode: 'filter', filter: 'statecode eq 0', column: 'description', value: '', confirmed: true });
+  assert.deepEqual(patches(page), [`accounts(${ID}) {"description":null}`, `accounts(${OTHER}) {"description":null}`]);
+  assert.match((await page.run('edit-range', { entity: 'account', mode: 'filter', filter: ' ', column: 'name', value: 'x' })).error, /Enter a filter/);
+});
+
+test('edit range converts the typed value to the type of the column', async () => {
+  const page = createPage();
+  const body = async (column, value) => {
+    await ok(page, 'edit-range', { entity: 'account', ids: ID, column, value, confirmed: true });
+    return page.mock.log.at(-1).slice(`PATCH accounts(${ID}) `.length);
+  };
+  assert.equal(await body('donotemail', 'Yes'), '{"donotemail":true}');
+  assert.equal(await body('industrycode', '33'), '{"industrycode":33}');
+  assert.equal(await body('numberofemployees', '12'), '{"numberofemployees":12}');
+  assert.equal(await body('lastonholdtime', '2026-09-14T09:30:00Z'), '{"lastonholdtime":"2026-09-14T09:30:00.000Z"}');
+  assert.equal(await body('lastonholdtime', '2026-09-14'), '{"lastonholdtime":"2026-09-14"}');
+  assert.equal(await body('parentaccountid', `account:{${OTHER.toUpperCase()}}`), `{"parentaccountid@odata.bind":"/accounts(${OTHER})"}`);
+});
+
+test('edit range refuses what it cannot write safely', async () => {
+  const page = createPage();
+  const err = async (args) => (await page.run('edit-range', { entity: 'account', ids: ID, ...args })).error;
+  assert.match(await err({ column: 'name; drop', value: 'x' }), /logical name/);
+  assert.match(await err({ column: 'ghost', value: 'x' }), /not a column of account/);
+  assert.match(await err({ column: 'createdon', value: '2026-01-01' }), /cannot be updated/);
+  assert.match(await err({ column: 'statecode', value: '1' }), /statuscode/);
+  assert.match(await err({ column: 'revenue', value: 'lots' }), /takes a number/);
+  assert.match(await err({ column: 'donotemail', value: 'maybe' }), /yes or no/);
+  assert.match(await err({ column: 'industrycode', value: 'Consulting' }), /number behind the choice/);
+  assert.match(await err({ column: 'lastonholdtime', value: 'someday' }), /takes a date/);
+  assert.match(await err({ column: 'primarycontactid', value: 'nope' }), /table:guid/);
+  assert.match(await err({ column: 'primarycontactid', value: '' }), /cannot be cleared/);
+  assert.match(await err({ column: 'name', ids: 'nope', value: 'x' }), /Not a valid GUID/);
+  const many = Array.from({ length: 201 }, (_, i) => `a1b2c3d4-0000-4000-8000-${String(i).padStart(12, '0')}`).join('\n');
+  assert.match(await err({ column: 'name', ids: many, value: 'x' }), /at most 200/);
+  assert.deepEqual(patches(page), []);
+});
+
+test('date info explains the time zones and the date columns of the record', async () => {
+  const page = createPage();
+  await ok(page, 'date-info');
+  const spec = page.panels.at(-1);
+  assert.deepEqual(plain(spec.sections.map((s) => s.title)), ['Time zones', 'How dates are handled', 'Date columns of this account']);
+  const zones = Object.fromEntries(spec.sections[0].rows.map(([k, v]) => [k, typeof v === 'object' ? v.text : v]));
+  assert.match(zones['CRM time zone of the user'], /^UTC\+01:00 at the moment/);
+  assert.match(zones['Browser time zone'], /UTC[+-]\d\d:\d\d$/);
+  assert.equal(zones['Date format'], 'dd/MM/yyyy');
+  assert.ok(spec.sections[1].rows.some(([k, v]) => k === 'Storage' && /UTC/.test(v)));
+  const rows = Object.fromEntries(spec.sections[2].rows.map((r) => [r[1].text, r]));
+  assert.deepEqual(plain(Object.keys(rows)), ['createdon', 'lastonholdtime', 'new_birthday']); // columns without a value are left out
+  assert.equal(rows.lastonholdtime[2], 'User local · date and time');
+  assert.equal(rows.lastonholdtime[3].text, '2026-09-14T09:30:00Z');
+  assert.match(rows.lastonholdtime[4].text, /^2026-09-14 \d\d:\d\d:\d\d UTC[+-]/);
+  assert.equal(rows.lastonholdtime[5], '9/14/2026 11:30 AM');
+  assert.equal(rows.new_birthday[2], 'Date only · date');
+  assert.equal(rows.new_birthday[4].text, 'Not on the form');
+});
+
+test('date info works without a record', async () => {
+  const page = createPage();
+  page.mock.setMode('list');
+  await ok(page, 'date-info');
+  assert.deepEqual(plain(page.panels.at(-1).sections.map((s) => s.title)), ['Time zones', 'How dates are handled']);
+});
+
 test('web api playground runs queries and reports errors', async () => {
   const page = createPage();
   await ok(page, 'api-playground');

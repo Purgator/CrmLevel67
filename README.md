@@ -6,7 +6,7 @@
 
 <p align="center">
   <b>A command palette of power tools for Dynamics 365 and Power Apps model-driven apps.</b><br>
-  One shortcut, 52 commands, for Chrome, Edge and Firefox.
+  One shortcut, 54 commands, for Chrome, Edge and Firefox.
 </p>
 
 <p align="center">
@@ -82,7 +82,7 @@ Forms monitor, Command checker, Performance center, Disable form handlers, Disab
 
 ### Tools
 
-Environment details (organization, IDs, version, user, app), My roles and teams, Count records, **Web API playground** (run GET queries and read the JSON in the page), Web API root, Network diagnostics.
+Environment details (organization, IDs, version, user, app), My roles and teams, Count records, **Edit a range of records** (set one column on a list of IDs, or on every record matching a filter, up to 200 at once: it shows what it will do and asks first, and lists the records that failed), **Date and time handling** (browser and CRM time zones, how Dataverse stores dates in UTC, and for the open record each date column's behavior with its stored, Xrm and displayed value side by side), **Web API playground** (run GET queries and read the JSON in the page), Web API root, Network diagnostics.
 
 ## Install it (no technical skills needed)
 

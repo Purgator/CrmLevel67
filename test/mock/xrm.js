@@ -131,7 +131,8 @@
       languageId: 1033, isAutoSaveEnabled: true, organizationGeo: 'EUR', baseCurrency: { name: 'Euro' },
     },
     userSettings: {
-      userId: `{${USER_ID.toUpperCase()}}`, userName: 'Sam Admin', languageId: 1036,
+      userId: `{${USER_ID.toUpperCase()}}`, userName: 'Sam Admin', languageId: 1036, getTimeZoneOffsetMinutes: () => 60,
+      dateFormattingInfo: { ShortDatePattern: 'dd/MM/yyyy', ShortTimePattern: 'HH:mm' },
       roles: { get: () => [{ id: 'r1', name: 'System Administrator' }, { id: 'r2', name: 'Salesperson' }] },
     },
   };
@@ -155,6 +156,7 @@
   const RECORD = {
     '@odata.context': 'mock', accountid: RECORD_ID, name: 'Contoso Ltd', telephone1: '+33 1 23 45 67 89', emailaddress1: null,
     revenue: 1500000, [`revenue${FV}`]: '€1,500,000.00', industrycode: 7, [`industrycode${FV}`]: 'Consulting',
+    lastonholdtime: '2026-09-14T09:30:00Z', [`lastonholdtime${FV}`]: '9/14/2026 11:30 AM', new_birthday: '1815-12-10', [`new_birthday${FV}`]: '12/10/1815',
     createdon: '2024-03-02T08:15:00Z', [`createdon${FV}`]: '3/2/2024 9:15 AM', modifiedon: '2026-11-10T16:42:00Z', [`modifiedon${FV}`]: '11/10/2026 5:42 PM',
     _createdby_value: USER_ID, [`_createdby_value${FV}`]: 'Sam Admin', [`_createdby_value${LK}`]: 'systemuser',
     _modifiedby_value: USER_ID, [`_modifiedby_value${FV}`]: 'Sam Admin', [`_modifiedby_value${LK}`]: 'systemuser',
@@ -172,20 +174,36 @@
       azureactivedirectoryobjectid: `aad0000${i}-aaaa-4bbb-8ccc-dddddddddddd` }));
   const label = (text) => ({ UserLocalizedLabel: { Label: text } });
 
+  // Dataverse names its types Picklist and DateTime; the form API says optionset and datetime.
+  const TYPE_NAMES = { optionset: 'Picklist', datetime: 'DateTime' };
+  const attributeOf = (f) => ({ LogicalName: f.name, SchemaName: f.name[0].toUpperCase() + f.name.slice(1), DisplayName: label(f.label),
+    AttributeType: f.name === 'statecode' ? 'State' : TYPE_NAMES[f.type] || f.type[0].toUpperCase() + f.type.slice(1), RequiredLevel: { Value: f.required === 'required' ? 'ApplicationRequired' : 'None' },
+    IsCustomAttribute: false, IsValidForUpdate: true, AttributeOf: null });
+
   function route(path) {
     const [resource, query = ''] = path.split('?');
     const q = decodeURIComponent(query);
     let m;
     if (resource === 'WhoAmI') return { UserId: USER_ID, BusinessUnitId: 'b0b0b0b0-0000-4000-8000-000000000001', OrganizationId: '0a0b0c0d-1111-4222-8333-0e0f0a0b0c0d' };
     if (resource === 'EntityDefinitions') return { value: ENTITIES.map(([n, l, s]) => ({ LogicalName: n, DisplayName: label(l), EntitySetName: s })) };
+    if ((m = /^EntityDefinitions\(LogicalName='(\w+)'\)\/Attributes\/Microsoft\.Dynamics\.CRM\.DateTimeAttributeMetadata$/.exec(resource))) {
+      if (m[1] !== 'account') return null;
+      const date = (name, text, behavior, format = 'DateAndTime') => ({ LogicalName: name, DisplayName: label(text), Format: format, DateTimeBehavior: { Value: behavior } });
+      return { value: [date('lastonholdtime', 'Last On Hold Time', 'UserLocal'), date('createdon', 'Created On', 'UserLocal'),
+        date('new_birthday', 'Founded', 'DateOnly', 'DateOnly'), date('new_deadline', 'Deadline', 'TimeZoneIndependent')] };
+    }
+    if ((m = /^EntityDefinitions\(LogicalName='(\w+)'\)\/Attributes\(LogicalName='(\w+)'\)$/.exec(resource))) {
+      const field = m[1] === 'account' && FIELDS.find((f) => f.name === m[2]);
+      if (field) return attributeOf(field);
+      if (m[1] === 'account' && m[2] === 'createdon') return { ...attributeOf({ name: 'createdon', label: 'Created On', type: 'datetime' }), IsValidForUpdate: false };
+      return null;
+    }
     if ((m = /^EntityDefinitions\(LogicalName='(\w+)'\)(\/Attributes)?$/.exec(resource))) {
       const entity = ENTITIES.find((e) => e[0] === m[1]);
       if (!entity) return null;
       if (!m[2]) return { LogicalName: entity[0], EntitySetName: entity[2], PrimaryNameAttribute: 'name', PrimaryIdAttribute: `${entity[0]}id` };
       return { value: [
-        ...FIELDS.map((f) => ({ LogicalName: f.name, SchemaName: f.name[0].toUpperCase() + f.name.slice(1), DisplayName: label(f.label),
-          AttributeType: f.type[0].toUpperCase() + f.type.slice(1), RequiredLevel: { Value: f.required === 'required' ? 'ApplicationRequired' : 'None' },
-          IsCustomAttribute: false, AttributeOf: null })),
+        ...FIELDS.map(attributeOf),
         { LogicalName: 'new_score', SchemaName: 'new_Score', DisplayName: label('Score'), AttributeType: 'Integer', RequiredLevel: { Value: 'Recommended' }, IsCustomAttribute: true, AttributeOf: null },
         { LogicalName: 'primarycontactidname', SchemaName: 'PrimaryContactIdName', DisplayName: {}, AttributeType: 'String', RequiredLevel: { Value: 'None' }, IsCustomAttribute: false, AttributeOf: 'primarycontactid' },
       ] };
@@ -220,6 +238,14 @@
     const at = url.indexOf('/api/data/');
     if (at === -1) return realFetch(input, init);
     const path = url.slice(url.indexOf('/', at + 10) + 1);
+    if (init && init.method === 'PATCH') { // only the two sample accounts exist
+      const m = /^(\w+)\(([0-9a-f-]{36})\)$/.exec(path);
+      if (!m || m[1] !== 'accounts' || ![RECORD_ID, 'a1b2c3d4-0000-4000-8000-000000000068'].includes(m[2])) {
+        return { ok: false, status: 404, json: async () => ({ error: { message: `account With Id = ${m ? m[2] : path} Does Not Exist` } }) };
+      }
+      note(`PATCH ${path} ${init.body}`);
+      return { ok: true, status: 204, json: async () => null };
+    }
     const body = route(path);
     // Hosts that can tell who is impersonated (preview, end-to-end tests) answer the
     // "current user" query as that user. WhoAmI keeps answering as the real one, as some versions do.

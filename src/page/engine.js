@@ -32,6 +32,8 @@
   // "<control>-field-label" (Unified Interface) or a cell with id "<control>_c" (classic).
   const MAX_OPEN = 20; // records opened at once from a list of IDs
   const RANDOM_POOL = 5000; // records a "random record" draws from
+  const MAX_EDIT = 200; // records changed at once by "Edit a range of records"
+  const BOOLEANS = { true: true, yes: true, 1: true, on: true, false: false, no: false, 0: false, off: false };
   const FIELD_LABEL = '[id$="-field-label"]';
   const CLASSIC_LABEL = '.ms-crm-InlineEditLabel';
   const state = { logical: null, blur: null, entities: null, sets: new Map() };
@@ -106,14 +108,16 @@
   const settle = (promise, ms = 4000) => Promise.race([promise, new Promise((r) => setTimeout(r, ms))]);
 
   // ── Web API ─────────────────────────────────────────────────────────────
-  async function api(env, path) {
+  async function api(env, path, init = {}) {
     const res = await fetch(`${env.apiBase}/${path.replace(/^\/+/, '')}`, {
       credentials: 'same-origin',
+      ...init,
       headers: {
         Accept: 'application/json',
         'OData-MaxVersion': '4.0',
         'OData-Version': '4.0',
         Prefer: 'odata.include-annotations="*"',
+        ...init.headers,
       },
     });
     if (!res.ok) {
@@ -148,6 +152,56 @@
     const bad = tokens.filter((t) => !GUID.test(t));
     if (bad.length) throw new Error(`Not a valid GUID: ${bad.slice(0, 3).join(', ')}${bad.length > 3 ? ` (+${bad.length - 3} more)` : ''}`);
     return [...new Set(tokens)];
+  }
+
+  // The value typed for a column, as the Web API wants it: { key, value }. Types that need
+  // more than a typed value (files, images, multi-select choices) are refused with a reason.
+  async function patchFor(env, attr, raw) {
+    const type = String(attr.AttributeType || '').toLowerCase();
+    const name = attr.LogicalName;
+    const text = String(raw == null ? '' : raw).trim();
+    const lookup = ['lookup', 'customer', 'owner'].includes(type);
+    if (type === 'state') throw new Error('To change the state of records, edit "statuscode": the state follows the status reason.');
+    if (!text) {
+      if (lookup) throw new Error('A lookup cannot be cleared here: give it a value as "table:guid".');
+      return { key: name, value: null, shown: '' };
+    }
+    if (lookup) {
+      const m = /^([a-z][a-z0-9_]*)\s*:\s*(\S+)$/i.exec(text);
+      const id = m && cleanId(m[2]);
+      if (!m || !GUID.test(id)) throw new Error(`"${name}" is a lookup: write the value as table:guid, for example contact:00000000-0000-0000-0000-000000000000.`);
+      const target = m[1].toLowerCase();
+      const base = attr.IsCustomAttribute ? attr.SchemaName : name; // custom lookups keep their schema casing
+      return { key: `${type === 'customer' ? `${base}_${target}` : base}@odata.bind`, value: `/${await entitySet(env, target)}(${id})`, shown: `${target} ${id}` };
+    }
+    switch (type) {
+      case 'string': case 'memo':
+        return { key: name, value: text, shown: text };
+      case 'integer': case 'bigint':
+        if (!/^-?\d+$/.test(text)) throw new Error(`"${name}" takes a whole number.`);
+        return { key: name, value: Number(text), shown: text };
+      case 'decimal': case 'double': case 'money': {
+        const n = Number(text.replace(',', '.'));
+        if (!Number.isFinite(n)) throw new Error(`"${name}" takes a number.`);
+        return { key: name, value: n, shown: String(n) };
+      }
+      case 'boolean': {
+        const b = BOOLEANS[text.toLowerCase()];
+        if (b === undefined) throw new Error(`"${name}" takes yes or no (true, false, 1, 0).`);
+        return { key: name, value: b, shown: b ? 'yes' : 'no' };
+      }
+      case 'picklist': case 'optionset': case 'status':
+        if (!/^-?\d+$/.test(text)) throw new Error(`"${name}" takes the number behind the choice: see "Choice values" on a form.`);
+        return { key: name, value: Number(text), shown: text };
+      case 'datetime': {
+        if (/^\d{4}-\d{2}-\d{2}$/.test(text)) return { key: name, value: text, shown: text }; // a calendar day, sent as is
+        const d = new Date(text);
+        if (Number.isNaN(d.getTime())) throw new Error(`"${name}" takes a date, like 2026-09-14 or 2026-09-14T09:30:00Z.`);
+        return { key: name, value: d.toISOString(), shown: `${d.toISOString()} (UTC)` }; // no zone in the text: read in the browser's time zone
+      }
+      default:
+        throw new Error(`Columns of type "${attr.AttributeType}" cannot be edited here.`);
+    }
   }
 
   async function recordPath(env) {
@@ -677,6 +731,139 @@
       const i = c && c.Keys ? c.Keys.indexOf(entity) : -1;
       if (i === -1) throw new Error(`No count available for "${entity}".`);
       return { toast: `${Number(c.Values[i]).toLocaleString()} rows in ${entity} (Dataverse snapshot, refreshed about daily)`, kind: 'info' };
+    },
+
+    // Writes: two steps. The first call only checks and describes the change (`confirm`);
+    // the popup asks the user, then calls again with `confirmed` to write.
+    async 'edit-range'(env, args) {
+      const entity = entityArg(args);
+      const column = String(args.column || '').trim().toLowerCase();
+      if (!/^[a-z][a-z0-9_]*$/.test(column)) throw new Error('Enter a column logical name, like "statuscode".');
+      const meta = await api(env, `EntityDefinitions(LogicalName='${entity}')?$select=EntitySetName,PrimaryIdAttribute`);
+      const set = meta.EntitySetName;
+      const idAttr = meta.PrimaryIdAttribute || `${entity}id`;
+
+      let ids;
+      if (args.mode === 'filter') {
+        const filter = String(args.filter || '').trim();
+        if (!filter) throw new Error('Enter a filter, like "statecode eq 0".');
+        const data = await api(env, `${set}?$select=${idAttr}&$filter=${encodeURIComponent(filter)}&$top=${MAX_EDIT + 1}`);
+        ids = data.value.map((r) => cleanId(r[idAttr])).filter(Boolean);
+        if (!ids.length) throw new Error('No record matches this filter.');
+        if (ids.length > MAX_EDIT) throw new Error(`This filter matches more than ${MAX_EDIT} records: narrow it down.`);
+      } else {
+        ids = parseIds(args.ids);
+        if (ids.length > MAX_EDIT) throw new Error(`That is ${ids.length} records: edit at most ${MAX_EDIT} at once.`);
+      }
+
+      let attr;
+      try {
+        attr = await api(env, `EntityDefinitions(LogicalName='${entity}')/Attributes(LogicalName='${column}')?$select=LogicalName,SchemaName,DisplayName,AttributeType,IsValidForUpdate,IsCustomAttribute`);
+      } catch (err) {
+        if (/not found|does not exist|0x80060888/i.test(String(err && err.message))) throw new Error(`"${column}" is not a column of ${entity}.`);
+        throw err;
+      }
+      if (attr.IsValidForUpdate === false) throw new Error(`"${column}" cannot be updated.`);
+      const label = safe(() => attr.DisplayName.UserLocalizedLabel.Label, '') || column;
+      const patch = await patchFor(env, attr, args.value);
+      const n = ids.length;
+      const noun = `${n} ${entity} record${n > 1 ? 's' : ''}`;
+
+      if (!args.confirmed) {
+        return { confirm: {
+          message: patch.shown === '' ? `Clear ${label} (${column}) on ${noun}?` : `Set ${label} (${column}) to ${patch.shown} on ${noun}?`,
+          warning: `This writes to ${env.orgName || 'the live data'} right away and cannot be undone. Plug-ins and workflows run for each record.`,
+          button: `Update ${n} record${n > 1 ? 's' : ''}`,
+        } };
+      }
+
+      const failures = [];
+      let done = 0;
+      for (const id of ids) {
+        try {
+          // If-Match makes an unknown id fail instead of creating a record.
+          await api(env, `${set}(${id})`, { method: 'PATCH', headers: { 'Content-Type': 'application/json; charset=utf-8', 'If-Match': '*' },
+            body: JSON.stringify({ [patch.key]: patch.value }) });
+          done++;
+        } catch (err) {
+          failures.push([{ text: id, mono: true }, String((err && err.message) || err)]);
+        }
+      }
+      if (!failures.length) return { toast: `${label} updated on ${noun}` };
+      ui().panel({ title: 'Edit a range of records', subtitle: `${done} of ${n} ${entity} records updated`, name: `${entity}-edit-failures`,
+        sections: [{ title: `${failures.length} failed`, columns: ['Record ID', 'Error'], rows: failures }] });
+      return { toast: `${done} of ${n} records updated, ${failures.length} failed`, kind: 'warn' };
+    },
+
+    async 'date-info'(env) {
+      const { gc, form } = env;
+      const now = new Date();
+      const pad = (v) => String(v).padStart(2, '0');
+      const zone = (min) => `UTC${min < 0 ? '-' : '+'}${pad(Math.floor(Math.abs(min) / 60))}:${pad(Math.abs(min) % 60)}`;
+      const clock = (ms, min) => new Date(ms + min * 60000).toISOString().slice(0, 19).replace('T', ' ');
+      const mono = (v) => ({ text: v, mono: true });
+      const browserOffset = -now.getTimezoneOffset();
+      const crmOffset = safe(() => gc.userSettings.getTimeZoneOffsetMinutes());
+      const hasCrm = Number.isFinite(crmOffset);
+      const formats = safe(() => gc.userSettings.dateFormattingInfo) || {};
+      const pick = (k) => formats[k] ?? formats[k[0].toLowerCase() + k.slice(1)];
+
+      const zones = [
+        ['Browser time zone', `${safe(() => Intl.DateTimeFormat().resolvedOptions().timeZone, 'Unknown')} · ${zone(browserOffset)}`],
+        ['CRM time zone of the user', hasCrm ? `${zone(crmOffset)} at the moment (Personal options)` : 'Not exposed by this page'],
+        hasCrm && ['Same as the browser?', crmOffset === browserOffset ? { text: 'Same offset', tag: 'on' } : { text: 'Different', tag: 'off' }],
+        ['Now in UTC', mono(`${clock(now.getTime(), 0)} UTC`)],
+        ['Now in the browser', mono(`${clock(now.getTime(), browserOffset)} ${zone(browserOffset)}`)],
+        hasCrm && ['Now for the CRM user', mono(`${clock(now.getTime(), crmOffset)} ${zone(crmOffset)}`)],
+        pick('ShortDatePattern') && ['Date format', mono(pick('ShortDatePattern'))],
+        pick('ShortTimePattern') && ['Time format', mono(pick('ShortTimePattern'))],
+      ].filter(Boolean);
+
+      const sections = [
+        { title: 'Time zones', rows: zones, note: hasCrm && crmOffset !== browserOffset
+          ? 'The app shows times in the CRM time zone, but JavaScript Date methods (getHours, toString) use the browser one: expect an offset between what scripts print and what forms show.' : '' },
+        { title: 'How dates are handled', columns: ['Topic', 'What happens'], rows: [
+          ['Storage', 'Dataverse stores every date and time in UTC, whatever the time zone of the user who typed it.'],
+          ['Display', 'Forms, views and charts convert UTC to the time zone of the user\'s personal options, and back to UTC on save. Two users can read different clock times for the same stored value.'],
+          ['Web API', 'Dates travel as ISO 8601 in UTC with a trailing Z, like 2026-09-14T09:30:00Z. Always send the Z. The "@OData.Community.Display.V1.FormattedValue" annotation is what the user would see.'],
+          ['Xrm client API', 'attribute.getValue() returns a JavaScript Date holding the exact instant. Its local getters (getHours...) follow the browser time zone; use the getUTC... ones to read the stored value.'],
+          ['Behavior: User local', 'The default. Stored as UTC, shown in the user\'s time zone.'],
+          ['Behavior: Date only', 'A calendar day, never converted. The Web API returns just the day, like 2026-09-14.'],
+          ['Behavior: Time-zone independent', 'Date and time kept exactly as typed and shown the same to everyone, with no conversion.'],
+          ['Daylight saving', 'The conversion uses the rules of the user\'s time zone on the date concerned, so the gap with UTC is not the same in summer and winter.'],
+          ['Changing a time zone', 'Changing a user\'s time zone changes how stored values are displayed for them, never the stored values.'],
+        ] },
+      ];
+
+      if (form && env.recordId) {
+        const section = { title: `Date columns of this ${env.entity}`, columns: ['Field', 'Logical name', 'Behavior', 'Stored (Web API)', 'Xrm getValue(), browser time', 'Shown by the server'], rows: [] };
+        sections.push(section);
+        try {
+          const [defs, record] = await Promise.all([
+            api(env, `EntityDefinitions(LogicalName='${env.entity}')/Attributes/Microsoft.Dynamics.CRM.DateTimeAttributeMetadata?$select=LogicalName,DisplayName,Format,DateTimeBehavior`),
+            api(env, await recordPath(env)),
+          ]);
+          const behaviors = { UserLocal: 'User local', DateOnly: 'Date only', TimeZoneIndependent: 'Time-zone independent' };
+          for (const d of defs.value.filter((x) => record[x.LogicalName] != null).sort((a, b) => a.LogicalName.localeCompare(b.LogicalName))) {
+            const name = d.LogicalName;
+            const behavior = safe(() => d.DateTimeBehavior.Value, '');
+            const value = safe(() => form.data.entity.attributes.get(name).getValue());
+            section.rows.push([
+              safe(() => d.DisplayName.UserLocalizedLabel.Label, '') || name,
+              mono(name),
+              `${behaviors[behavior] || behavior} · ${d.Format === 'DateOnly' ? 'date' : 'date and time'}`,
+              mono(String(record[name])),
+              value instanceof Date ? mono(`${clock(value.getTime(), -value.getTimezoneOffset())} ${zone(-value.getTimezoneOffset())}`) : { text: 'Not on the form', dim: true },
+              record[name + FORMATTED] || '',
+            ]);
+          }
+          if (!section.rows.length) section.note = 'No date column has a value on this record.';
+        } catch (err) {
+          section.note = `Could not read the date columns: ${(err && err.message) || err}`;
+        }
+      }
+      ui().panel({ title: 'Date and time handling', subtitle: form && env.recordId ? `${env.entity} · ${env.recordId}` : env.clientUrl, wide: true, name: 'dates', sections });
+      return {};
     },
 
     async 'api-playground'(env) {

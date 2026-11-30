@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- New command "Edit a range of records": set one column on a list of IDs or on a filter (up to 200 records). It describes the change and asks before writing, then reports the records that failed. Supports text, numbers, yes/no, choices, dates and lookups (`table:guid`).
+- New command "Date and time handling": the browser and CRM time zones, how dates are stored (UTC) and displayed, and for the open record each date column's behavior (user local, date only, time-zone independent) with its stored, Xrm and displayed values.
+
 ## 1.1.0
 
 - "Open record by ID" can open a random record of the table, or a list of IDs (commas, semicolons or one per line, up to 20 at once, each in a new tab).
