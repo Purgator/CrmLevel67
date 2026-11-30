@@ -156,7 +156,7 @@
 
   // The value typed for a column, as the Web API wants it: { key, value }. Types that need
   // more than a typed value (files, images, multi-select choices) are refused with a reason.
-  async function patchFor(env, attr, raw) {
+  async function patchFor(env, entity, attr, raw) {
     const type = String(attr.AttributeType || '').toLowerCase();
     const name = attr.LogicalName;
     const text = String(raw == null ? '' : raw).trim();
@@ -171,8 +171,12 @@
       const id = m && cleanId(m[2]);
       if (!m || !GUID.test(id)) throw new Error(`"${name}" is a lookup: write the value as table:guid, for example contact:00000000-0000-0000-0000-000000000000.`);
       const target = m[1].toLowerCase();
-      const base = attr.IsCustomAttribute ? attr.SchemaName : name; // custom lookups keep their schema casing
-      return { key: `${type === 'customer' ? `${base}_${target}` : base}@odata.bind`, value: `/${await entitySet(env, target)}(${id})`, shown: `${target} ${id}` };
+      // The property to bind is the relationship's own name for it: its casing and suffix cannot be guessed from the column.
+      const rels = await api(env, `EntityDefinitions(LogicalName='${entity}')/ManyToOneRelationships?$select=ReferencingAttribute,ReferencedEntity,ReferencingEntityNavigationPropertyName`);
+      const mine = rels.value.filter((r) => r.ReferencingAttribute === name);
+      const rel = mine.find((r) => r.ReferencedEntity === target);
+      if (!rel) throw new Error(`"${name}" does not point to ${target}${mine.length ? `: it takes ${[...new Set(mine.map((r) => r.ReferencedEntity))].sort().join(', ')}` : ''}.`);
+      return { key: `${rel.ReferencingEntityNavigationPropertyName}@odata.bind`, value: `/${await entitySet(env, target)}(${id})`, shown: `${target} ${id}` };
     }
     switch (type) {
       case 'string': case 'memo':
@@ -186,8 +190,8 @@
         return { key: name, value: n, shown: String(n) };
       }
       case 'boolean': {
-        const b = BOOLEANS[text.toLowerCase()];
-        if (b === undefined) throw new Error(`"${name}" takes yes or no (true, false, 1, 0).`);
+        const b = Object.hasOwn(BOOLEANS, text.toLowerCase()) ? BOOLEANS[text.toLowerCase()] : null;
+        if (b === null) throw new Error(`"${name}" takes yes or no (true, false, 1, 0).`);
         return { key: name, value: b, shown: b ? 'yes' : 'no' };
       }
       case 'picklist': case 'optionset': case 'status':
@@ -758,19 +762,20 @@
 
       let attr;
       try {
-        attr = await api(env, `EntityDefinitions(LogicalName='${entity}')/Attributes(LogicalName='${column}')?$select=LogicalName,SchemaName,DisplayName,AttributeType,IsValidForUpdate,IsCustomAttribute`);
+        attr = await api(env, `EntityDefinitions(LogicalName='${entity}')/Attributes(LogicalName='${column}')?$select=LogicalName,DisplayName,AttributeType,IsValidForUpdate`);
       } catch (err) {
         if (/not found|does not exist|0x80060888/i.test(String(err && err.message))) throw new Error(`"${column}" is not a column of ${entity}.`);
         throw err;
       }
       if (attr.IsValidForUpdate === false) throw new Error(`"${column}" cannot be updated.`);
       const label = safe(() => attr.DisplayName.UserLocalizedLabel.Label, '') || column;
-      const patch = await patchFor(env, attr, args.value);
+      const patch = await patchFor(env, entity, attr, args.value);
       const n = ids.length;
       const noun = `${n} ${entity} record${n > 1 ? 's' : ''}`;
 
       if (!args.confirmed) {
         return { confirm: {
+          ids, // the popup sends these back, so what was confirmed is what gets written
           message: patch.shown === '' ? `Clear ${label} (${column}) on ${noun}?` : `Set ${label} (${column}) to ${patch.shown} on ${noun}?`,
           warning: `This writes to ${env.orgName || 'the live data'} right away and cannot be undone. Plug-ins and workflows run for each record.`,
           button: `Update ${n} record${n > 1 ? 's' : ''}`,
@@ -810,7 +815,7 @@
 
       const zones = [
         ['Browser time zone', `${safe(() => Intl.DateTimeFormat().resolvedOptions().timeZone, 'Unknown')} · ${zone(browserOffset)}`],
-        ['CRM time zone of the user', hasCrm ? `${zone(crmOffset)} at the moment (Personal options)` : 'Not exposed by this page'],
+        ['CRM time zone of the user', hasCrm ? `${zone(crmOffset)} at the moment (Personal options; the app reports ${crmOffset} min)` : 'Not exposed by this page'],
         hasCrm && ['Same as the browser?', crmOffset === browserOffset ? { text: 'Same offset', tag: 'on' } : { text: 'Different', tag: 'off' }],
         ['Now in UTC', mono(`${clock(now.getTime(), 0)} UTC`)],
         ['Now in the browser', mono(`${clock(now.getTime(), browserOffset)} ${zone(browserOffset)}`)],

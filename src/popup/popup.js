@@ -319,10 +319,10 @@ function paneHead(cmd) {
 }
 
 // Last look before a command writes data: `args` come back with `confirmed` set.
-function showConfirm(cmd, args, { message, warning, button }) {
+function showConfirm(cmd, args, { message, warning, button, ids }) {
   const run = h('button', { class: 'primary', type: 'button', onclick: async () => {
     run.disabled = true;
-    const ok = await execute(cmd, { ...args, confirmed: true });
+    const ok = await execute(cmd, { ...args, ...(ids && { mode: 'ids', ids: ids.join(',') }), confirmed: true });
     if (!ok && run.isConnected) run.disabled = false; // a failure keeps this screen; success moved on
   } }, button);
   $('view').replaceChildren(h('div', { class: 'pane' }, paneHead(cmd),

@@ -192,9 +192,15 @@
       return { value: [date('lastonholdtime', 'Last On Hold Time', 'UserLocal'), date('createdon', 'Created On', 'UserLocal'),
         date('new_birthday', 'Founded', 'DateOnly', 'DateOnly'), date('new_deadline', 'Deadline', 'TimeZoneIndependent')] };
     }
+    if (resource === "EntityDefinitions(LogicalName='account')/ManyToOneRelationships") {
+      const rel = (column, target, nav = column) => ({ ReferencingAttribute: column, ReferencedEntity: target, ReferencingEntityNavigationPropertyName: nav });
+      return { value: [rel('parentaccountid', 'account'), rel('primarycontactid', 'contact'), rel('ownerid', 'systemuser'), rel('ownerid', 'team'),
+        rel('new_projectid', 'new_project', 'new_ProjectId')] };
+    }
     if ((m = /^EntityDefinitions\(LogicalName='(\w+)'\)\/Attributes\(LogicalName='(\w+)'\)$/.exec(resource))) {
       const field = m[1] === 'account' && FIELDS.find((f) => f.name === m[2]);
       if (field) return attributeOf(field);
+      if (m[1] === 'account' && m[2] === 'new_projectid') return attributeOf({ name: 'new_projectid', label: 'Project', type: 'lookup' });
       if (m[1] === 'account' && m[2] === 'createdon') return { ...attributeOf({ name: 'createdon', label: 'Created On', type: 'datetime' }), IsValidForUpdate: false };
       return null;
     }

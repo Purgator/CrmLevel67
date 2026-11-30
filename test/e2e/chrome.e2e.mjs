@@ -86,9 +86,9 @@ try {
   let popup = await openPopup();
   assert.equal(await popup.$eval('#env', (e) => e.textContent), 'contoso-dev · v9.2.26103.165');
   assert.equal(await popup.$eval('#context', (e) => e.textContent), 'account · Contoso Ltd');
-  assert.equal(await popup.$$eval('.cmd', (els) => els.length), 52);
+  assert.equal(await popup.$$eval('.cmd', (els) => els.length), 54);
   assert.equal(await popup.$$eval('.cmd.off', (els) => els.length), 0);
-  step('popup connects to the page and lists 52 enabled commands');
+  step('popup connects to the page and lists 54 enabled commands');
   await popup.close();
 
   // Out of the box the menu stays open after a command and reports in place.
@@ -200,6 +200,20 @@ try {
   assert.equal(await popup.$eval('.banner span', (e) => e.textContent), 'Debug flags are active on this tab');
   await popup.close();
   step('debug flags reload the tab and show a banner');
+
+  popup = await runFromPalette('edit a range');
+  await popup.waitForSelector('#f-ids');
+  await popup.type('#f-ids', 'a1b2c3d4-0000-4000-8000-000000000067');
+  await popup.type('#f-column', 'telephone1');
+  await popup.type('#f-value', '0102030405');
+  await popup.keyboard.press('Enter');
+  await popup.waitForSelector('.actions .primary');
+  assert.equal(await popup.$eval('.pane p b', (e) => e.textContent), 'Set Main Phone (telephone1) to 0102030405 on 1 account record?');
+  assert.equal(await page.evaluate('__mock.log.filter((l) => l.startsWith("PATCH")).length'), 0, 'nothing is written before the confirmation');
+  await popup.click('.actions .primary');
+  await page.waitForFunction('__mock.log.includes(\'PATCH accounts(a1b2c3d4-0000-4000-8000-000000000067) {"telephone1":"0102030405"}\')');
+  if (!popup.isClosed()) await popup.close();
+  step('edit a range of records asks first, then writes');
 
   await page.goto(`${origin}/plain`);
   popup = await openPopup();

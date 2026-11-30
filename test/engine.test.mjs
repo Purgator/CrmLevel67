@@ -363,6 +363,7 @@ test('edit range asks for confirmation before it writes anything', async () => {
   const res = await ok(page, 'edit-range', { entity: 'account', mode: 'ids', ids: `${ID}, ${OTHER}`, column: 'telephone1', value: '0102030405' });
   assert.match(res.confirm.message, /^Set Main Phone \(telephone1\) to 0102030405 on 2 account records\?/);
   assert.equal(res.confirm.button, 'Update 2 records');
+  assert.deepEqual(plain(res.confirm.ids), [ID, OTHER]);
   assert.deepEqual(patches(page), []);
 });
 
@@ -405,6 +406,8 @@ test('edit range converts the typed value to the type of the column', async () =
   assert.equal(await body('lastonholdtime', '2026-09-14T09:30:00Z'), '{"lastonholdtime":"2026-09-14T09:30:00.000Z"}');
   assert.equal(await body('lastonholdtime', '2026-09-14'), '{"lastonholdtime":"2026-09-14"}');
   assert.equal(await body('parentaccountid', `account:{${OTHER.toUpperCase()}}`), `{"parentaccountid@odata.bind":"/accounts(${OTHER})"}`);
+  assert.equal(await body('ownerid', `team:${OTHER}`), `{"ownerid@odata.bind":"/teams(${OTHER})"}`);
+  assert.equal(await body('new_projectid', `new_project:${OTHER}`), `{"new_ProjectId@odata.bind":"/new_projects(${OTHER})"}`, 'the relationship names the property');
 });
 
 test('edit range refuses what it cannot write safely', async () => {
@@ -416,6 +419,8 @@ test('edit range refuses what it cannot write safely', async () => {
   assert.match(await err({ column: 'statecode', value: '1' }), /statuscode/);
   assert.match(await err({ column: 'revenue', value: 'lots' }), /takes a number/);
   assert.match(await err({ column: 'donotemail', value: 'maybe' }), /yes or no/);
+  assert.match(await err({ column: 'donotemail', value: 'constructor' }), /yes or no/);
+  assert.match(await err({ column: 'primarycontactid', value: `account:${OTHER}` }), /does not point to account: it takes contact/);
   assert.match(await err({ column: 'industrycode', value: 'Consulting' }), /number behind the choice/);
   assert.match(await err({ column: 'lastonholdtime', value: 'someday' }), /takes a date/);
   assert.match(await err({ column: 'primarycontactid', value: 'nope' }), /table:guid/);

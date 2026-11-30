@@ -109,7 +109,7 @@ try {
 
   await openPopup();
   assert.deepEqual(await popup('return [d.getElementById("env").textContent, d.getElementById("context").textContent, d.querySelectorAll(".cmd").length, d.querySelectorAll(".cmd.off").length]'),
-    ['contoso-dev · v9.2.26103.165', 'account · Contoso Ltd', 52, 0]);
+    ['contoso-dev · v9.2.26103.165', 'account · Contoso Ltd', 54, 0]);
   step('toolbar click opens the popup, which connects to the page');
 
   await popup(`type('.search input', 'logical names'); enter();`);
